@@ -97,6 +97,21 @@ class LedController:
     def opened(self, locker_id: str, duration: float = 7.0) -> None:
         self.signal(locker_id, "OPENED", duration)
 
+    def hold_opened(self, locker_id: str) -> None:
+        with self._lock:
+            self._ensure_open()
+            self._validate(locker_id, "OPENED")
+            self._overrides[locker_id] = ("OPENED", float("inf"))
+            self._render(locker_id)
+
+    def release_opened(self, locker_id: str) -> None:
+        with self._lock:
+            self._ensure_open()
+            override = self._overrides.get(locker_id)
+            if override is not None and override[0] == "OPENED":
+                del self._overrides[locker_id]
+                self._render(locker_id)
+
     def error(self, locker_id: str, duration: float = 3.0) -> None:
         self.signal(locker_id, "ERROR", duration)
 

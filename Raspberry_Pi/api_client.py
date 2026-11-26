@@ -23,7 +23,7 @@ class APIClient:
         test_mode: bool | None = None,
         api_key_header: str | None = None,
         admin_api_key: str | None = None,
-        timeout: float = 5.0,
+        timeout: float = 15.0,
     ):
         self.server_url = (server_url or config.SERVER_URL).rstrip("/")
         self.machine_id = machine_id or config.MACHINE_ID
@@ -40,7 +40,6 @@ class APIClient:
             "KR001_POX4": "OCCUPIED",
             "KR001_POX5": "AVAILABLE",
         }
-        self._mock_service_open = False
         self._mock_service_open = False
 
     def _path(self, suffix: str) -> str:
@@ -62,7 +61,7 @@ class APIClient:
         key = self.admin_api_key if admin_auth else self.api_key
         if not key:
             raise APIError("Brak klucza API. Ustaw RASP_API_KEY / konfigurację klucza administratora")
-        headers = {"Accept": "application/json", self.api_key_header: key}
+        headers = {"Accept": "application/json", "ngrok-skip-browser-warning": "true", self.api_key_header: key,}
         if courier_auth:
             if not self.courier_token:
                 raise APIError("Kurier nie jest zalogowany")
@@ -107,14 +106,19 @@ class APIClient:
             raise APIError("Odpowiedź serwera nie odpowiada MachineStatusResponse")
         return result
 
-    def create_package(self, recipient_phone: str) -> dict[str, Any]:
+    def create_package(self, recipient_phone: str, target_machine_id: str) -> dict[str, Any]:
         if self.test_mode:
             locker = next((k for k, v in self._mock_lockers.items() if v == "AVAILABLE"), None)
             if locker is None:
                 raise APIError("Brak wolnych skrytek (symulacja)", 400)
             self._mock_lockers[locker] = "OCCUPIED"
             return {"success": True, "message": "Symulacja nadania", "package_number": 123456789, "locker_id": locker}
-        return self._request("POST", self._path("sender/create-package"), {"recipient_phone": recipient_phone})
+        return self._request("POST", self._path("sender/create-package"),
+            {
+                "recipient_phone": recipient_phone,
+                "target_machine_id": target_machine_id,
+            },
+        )
 
     def recipient_pickup(self, recipient_phone: str, pin_code: str) -> dict[str, Any]:
         if self.test_mode:

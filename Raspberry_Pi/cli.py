@@ -27,34 +27,61 @@ class LockerCLI:
             self.leds.opened(locker_id, getattr(config, "OPENED_DURATION", 7.0))
             print(f"Skrytka: {locker_id} (sygnał otwarcia)")
 
-    def _error(self, locker_id: str | None = None) -> None:
-        if locker_id and locker_id in config.RGB_PINS:
-            self.leds.error(locker_id, getattr(config, "ERROR_DURATION", 3.0))
+    def _error(self) -> None:
+        service_id = config.LOCKER_IDS[-1]
+        for locker_id in config.RGB_PINS:
+            if locker_id != service_id:
+                self.leds.error(locker_id, 3.0)
 
-    def _execute(self, action: Callable[[], dict[str, Any]], *, locker_id: str | None = None) -> dict[str, Any] | None:
+    def _execute(self, action: Callable[[], dict[str, Any]], *, recipient_error: bool = False) -> dict[str, Any] | None:
         try:
             result = action()
             self._message(result)
             return result
         except (APIError, ValueError, OSError) as exc:
             print(f"Błąd: {exc}")
-            self._error(locker_id)
+            if isinstance(exc, APIError) and exc.status_code == 400 and recipient_error:
+                self._error()
             return None
 
     def sender(self) -> None:
-        self.worker.refresh()
+        try:
+            self.worker.refresh()
+        except (APIError, ValueError, RuntimeError, OSError) as exc:
+            print(f"Nie udało się pobrać statusów skrytek: {exc}")
+            return
+
         phone = input("Numer telefonu odbiorcy: ").strip()
         if not phone:
             print("Numer telefonu jest wymagany.")
             return
-        result = self._execute(lambda: self.api.create_package(phone))
+
+        target_machine_id = input("Identyfikator maszyny docelowej: ").strip()
+        if not target_machine_id:
+            print("Identyfikator maszyny docelowej jest wymagany.")
+            return
+
+        result = self._execute(
+            lambda: self.api.create_package(phone, target_machine_id)
+        )
+
         if result and result.get("success"):
             if result.get("package_number") is not None:
                 print(f"Numer przesyłki: {result['package_number']}")
 
-            self._opened(result.get("locker_id"))
-            time.sleep(config.OPENED_DURATION)
-            self.worker.refresh()
+            locker_id = result.get("locker_id")
+            if isinstance(locker_id, str) and locker_id in config.RGB_PINS:
+                self.leds.hold_opened(locker_id)
+                print(f"Skrytka: {locker_id} (sygnał otwarcia)")
+                try:
+                    time.sleep(config.OPENED_DURATION)
+                    self.worker.refresh()
+                except (APIError, ValueError, RuntimeError, OSError) as exc:
+                    print(f"Nie udało się odświeżyć statusów: {exc}")
+                finally:
+                    self.leds.release_opened(locker_id)
+            else:
+                print("Nieprawidłowy identyfikator skrytki w odpowiedzi API.")
 
     def recipient(self) -> None:
         self.worker.refresh()
@@ -66,12 +93,22 @@ class LockerCLI:
             print("Telefon i PIN są wymagane.")
             return
 
-        result = self._execute(lambda: self.api.recipient_pickup(phone, pin))
+        result = self._execute(lambda: self.api.recipient_pickup(phone, pin), recipient_error=True)
 
         if result and result.get("success"):
-            self._opened(result.get("locker_id"))
-            time.sleep(config.OPENED_DURATION)
-            self.worker.refresh()
+            locker_id = result.get("locker_id")
+            if isinstance(locker_id, str) and locker_id in config.RGB_PINS:
+                self.leds.hold_opened(locker_id)
+                print(f"Skrytka: {locker_id} (sygnał otwarcia)")
+                try:
+                    time.sleep(config.OPENED_DURATION)
+                    self.worker.refresh()
+                except (APIError, ValueError, RuntimeError, OSError) as exc:
+                    print(f"Nie udało się odświeżyć statusów: {exc}")
+                finally:
+                    self.leds.release_opened(locker_id)
+            else:
+                print("Nieprawidłowy identyfikator skrytki w odpowiedzi API.")
 
     def courier(self) -> None:
         login = input("Login kuriera: ").strip()
@@ -106,11 +143,22 @@ class LockerCLI:
                         continue
                     confirmed = self._execute(self.api.confirm_courier_pickups)
                     if confirmed and confirmed.get("success"):
-                        for locker_id in confirmed.get("lockers_to_open", []):
-                            self._opened(locker_id)
+                        lockers = confirmed.get("lockers_to_open", [])
+                        for locker_id in lockers:
+                            if not isinstance(locker_id, str) or locker_id not in config.RGB_PINS:
+                                print(f"Nieprawidłowa skrytka: {locker_id}")
+                                continue
 
-                        time.sleep(config.OPENED_DURATION)
-                        self.worker.refresh()
+                            print(f"Kurier: obsługa skrytki {locker_id}")
+                            self.leds.hold_opened(locker_id)
+
+                            try:
+                                time.sleep(config.OPENED_DURATION)
+                                self.worker.refresh()
+                            except (APIError, ValueError, RuntimeError, OSError) as exc:
+                                print(f"Nie udało się odświeżyć statusów: {exc}")
+                            finally:
+                                self.leds.release_opened(locker_id)
                 elif choice == "2":
                     self.worker.refresh()
                     raw = input("Numer przesyłki: ").strip()
@@ -119,16 +167,31 @@ class LockerCLI:
                         continue
                     delivery = self._execute(lambda: self.api.courier_deliver(int(raw)))
                     if delivery and delivery.get("success"):
-                        self._opened(delivery.get("locker_id"))
-                        time.sleep(config.OPENED_DURATION)
-                        self.worker.refresh()
+                        locker_id = delivery.get("locker_id")
+                        if isinstance(locker_id, str) and locker_id in config.RGB_PINS:
+                            self.leds.hold_opened(locker_id)
+                            print(f"Skrytka: {locker_id} (sygnał otwarcia)")
+                            try:
+                                time.sleep(config.OPENED_DURATION)
+                                self.worker.refresh()
+                            except (APIError, ValueError, RuntimeError, OSError) as exc:
+                                print(f"Nie udało się odświeżyć statusów: {exc}")
+                            finally:
+                                self.leds.release_opened(locker_id)
+                        else:
+                            print("Nieprawidłowy identyfikator skrytki.")
                 else:
                     print("Nieznana opcja.")
         finally:
             self._execute(self.api.courier_logout)
 
     def run(self) -> None:
-        self.worker.refresh()
+        try:
+            self.worker.refresh()
+        except (APIError, ValueError, RuntimeError, OSError) as exc:
+            print(f"Nie udało się pobrać statusów przy starcie: {exc}")
+            print("Aplikacja pozostaje uruchomiona. Sprawdź połączenie z serwerem.")
+
         try:
             while True:
                 print("\n*** SKRYTKA POCZTOWA ***")
@@ -147,19 +210,41 @@ class LockerCLI:
                 elif choice == "3":
                     self.courier()
                 elif choice == "4":
-                    try:
-                        statuses = self.worker.refresh()
-                        service_id = config.LOCKER_IDS[-1]
-                        status = statuses.get(service_id)
+                    print("\n*** OBSŁUGA TECHNICZNA ***")
+                    service_id = config.LOCKER_IDS[-1]
 
-                        if status == "SERVICE":
-                            print("Skrytka serwisowa jest otwarta.")
-                        elif status == "OFF":
-                            print("Skrytka serwisowa jest zamknięta.")
-                        else:
-                            print("Nieznany stan skrytki serwisowej.")
-                    except (APIError, ValueError, RuntimeError, OSError) as exc:
-                        print(f"Błąd pobierania statusu serwisowego: {exc}")
+                    def refresh_service():
+                        for attempt in range(3):
+                            try:
+                                statuses = self.worker.refresh()
+                                break
+                            except (APIError, OSError) as exc:
+                                print(f"Próba {attempt + 1}/3: {exc}")
+                                if attempt == 2:
+                                    print("Nie udało się pobrać stanu z serwera.")
+                                    return
+                                time.sleep(1)
+                        try:
+                            status = statuses.get(service_id)
+                            if status == "SERVICE":
+                                print("Skrytka serwisowa jest otwarta.")
+                            elif status == "OFF":
+                                print("Skrytka serwisowa jest zamknięta.")
+                            else:
+                                print("Nieznany stan skrytki serwisowej.")
+                        except (APIError, ValueError, RuntimeError, OSError) as exc:
+                            print(f"Błąd pobierania statusu serwisowego: {exc}")
+
+                    print("Pobieranie stanu przy wejściu...")
+                    refresh_service()
+
+                    while True:
+                        command = input("Wpisz exit, aby zakończyć: ").strip().lower()
+                        if command == "exit":
+                            print("Pobieranie stanu przy wyjściu...")
+                            refresh_service()
+                            break
+                        print("Wpisz exit, aby zakończyć obsługę techniczną.")
                 else:
                     print("Nieznana opcja.")
         finally:

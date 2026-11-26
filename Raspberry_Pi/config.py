@@ -1,15 +1,31 @@
 import os
 
+from pathlib import Path
+
+def _load_env_file():
+    env_path = Path(__file__).resolve().parent / ".env"
+    if not env_path.is_file():
+        return
+    for line in env_path.read_text().splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        if key in ("RASP_API_KEY", "SERVER_URL"):
+            os.environ.setdefault(key, value.strip().strip('"').strip("'"))
+
+_load_env_file()
+
 MACHINE_ID = "KR001"
 SERVER_URL = os.getenv("SERVER_URL", "http://127.0.0.1:8000").rstrip("/")
 API_KEY = os.getenv("RASP_API_KEY", "")
 
 # True = testy bez serwera
 # False = komunikacja z prawdziwym backendem
-TEST_MODE = True
+TEST_MODE = False
 
 
-OPENED_DURATION = 3.0
+OPENED_DURATION = 7.0
 ERROR_DURATION = 3.0
 
 LOCKER_IDS = (
